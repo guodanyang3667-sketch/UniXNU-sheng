@@ -175,6 +175,10 @@ jobs:
             rm -f "$PREBUILT/llvm.tar.xz"
             LLVM_PREFIX="$PREBUILT/llvm"
             LLD_PREFIX="$PREBUILT/llvm"
+            # Expose non-clang LLVM/LLD helpers (llvm-objcopy, ld.lld, lld-link, llvm-nm, etc.) on PATH without shadowing Xcode clang!
+            for binf in "$LLVM_PREFIX/bin"/llvm-* "$LLVM_PREFIX/bin"/lld* "$LLVM_PREFIX/bin"/ld.lld; do
+              [ -e "$binf" ] && ln -sf "$binf" "$PREBUILT/bin/$(basename "$binf")"
+            done
 
             echo "==> Downloading prebuilt blacktop/ipsw..."
             curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz" | tar -xz -C "$PREBUILT/bin" ipsw
