@@ -1,0 +1,35 @@
+name: build-f2fs-shrink
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install AArch64 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu file binutils-aarch64-linux-gnu
+      - name: Fetch f2fs-shrink.c from UniXNU/UniXNU
+        run: |
+          mkdir -p src out
+          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/dual_sys/f2fs-shrink.c -o src/f2fs-shrink.c
+      - name: Cross-compile static AArch64 ELF
+        run: |
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror src/f2fs-shrink.c -o out/f2fs-shrink
+          chmod +x out/f2fs-shrink
+          file out/f2fs-shrink
+          aarch64-linux-gnu-readelf -h out/f2fs-shrink | grep -i Machine
+          sha256sum out/f2fs-shrink > out/f2fs-shrink.sha256
+          cat out/f2fs-shrink.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: f2fs-shrink-aarch64
+          path: |
+            out/f2fs-shrink
+            out/f2fs-shrink.sha256
+          retention-days: 7
