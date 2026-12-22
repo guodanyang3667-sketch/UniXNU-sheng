@@ -235,9 +235,13 @@ jobs:
               $CURL_RETRY --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --default-toolchain none
             fi
 
-            echo "==> Building mtools directly..."
+            echo "==> Building mtools directly (multi-mirror)..."
             if ! command -v mcopy >/dev/null 2>&1; then
-              $CURL_RETRY "https://ftp.gnu.org/gnu/mtools/mtools-4.0.45.tar.gz" | tar -xz -C "$PREBUILT/src"
+              for murl in                 "https://mirrors.kernel.org/gnu/mtools/mtools-4.0.45.tar.gz"                 "https://mirror.fcix.net/gnu/mtools/mtools-4.0.45.tar.gz"                 "https://ftpmirror.gnu.org/gnu/mtools/mtools-4.0.45.tar.gz"; do
+                if curl -fsSL --connect-timeout 15 --max-time 60 "$murl" -o "$PREBUILT/mtools.tar.gz"; then
+                  tar -xzf "$PREBUILT/mtools.tar.gz" -C "$PREBUILT/src" && break
+                fi
+              done
               (cd "$PREBUILT/src/mtools-4.0.45" && ./configure --prefix="$PREBUILT" --without-x --disable-floppyd >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
             fi
 
