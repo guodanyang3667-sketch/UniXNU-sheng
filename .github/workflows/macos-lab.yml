@@ -172,11 +172,13 @@ jobs:
 
             echo "==> Installing prebuilt LLVM 22.1.8 + LLD + Clang + dtc 1.7.2 + bison 3.8.2 (osx-64 via conda-forge)..."
             $CURL_RETRY "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$PREBUILT" bin/micromamba
-            "$PREBUILT/bin/micromamba" create -y -p "$PREBUILT/llvm" -c conda-forge --override-channels               clang=22.1.8 lld=22.1.8 llvm-tools=22.1.8 dtc=1.7.2 bison=3.8.2
+            "$PREBUILT/bin/micromamba" create -y -p "$PREBUILT/llvm" -c conda-forge --override-channels               clang=22.1.8 lld=22.1.8 llvm-tools=22.1.8 dtc=1.7.2 bison=3.8.2 m4
             rm -f "$PREBUILT/bin/micromamba"
-            for binf in dtc fdtget fdtput fdtdump bison; do
+            for binf in dtc fdtget fdtput fdtdump bison m4; do
               [ -e "$PREBUILT/llvm/bin/$binf" ] && ln -sf "$PREBUILT/llvm/bin/$binf" "$PREBUILT/bin/$binf"
             done
+            export M4="$PREBUILT/llvm/bin/m4"
+            echo "M4=$PREBUILT/llvm/bin/m4" >> "$GITHUB_ENV"
             LLVM_PREFIX="$PREBUILT/llvm"
             LLD_PREFIX="$PREBUILT/llvm"
             for binf in "$LLVM_PREFIX/bin"/llvm-* "$LLVM_PREFIX/bin"/lld* "$LLVM_PREFIX/bin"/ld.lld; do
@@ -280,7 +282,10 @@ jobs:
             llvm-objcopy -O binary "$PREBUILT/test_shim.o" "$PREBUILT/test_shim.bin"
             llvm-nm -n "$PREBUILT/test_shim.o" >/dev/null
             rm -f "$PREBUILT/test.dtb" "$PREBUILT/test_shim.S" "$PREBUILT/test_shim.o" "$PREBUILT/test_shim.bin"
-            echo "  Full self-test (MachO objcopy + CLANGPDB + dtc/fdtget/fdtput + mtools + BootShim) PASSED!"
+            printf '%%%%\ns: ;\n%%%%\n' > "$PREBUILT/test.y"
+            bison -o "$PREBUILT/test.tab.c" "$PREBUILT/test.y"
+            rm -f "$PREBUILT/test.y" "$PREBUILT/test.tab.c"
+            echo "  Full self-test (MachO objcopy + CLANGPDB + dtc/fdtget/fdtput + mtools + BootShim + bison/m4) PASSED!"
           fi
 
           {
