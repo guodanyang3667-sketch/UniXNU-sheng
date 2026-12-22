@@ -179,6 +179,10 @@ jobs:
             for binf in "$LLVM_PREFIX/bin"/llvm-* "$LLVM_PREFIX/bin"/lld* "$LLVM_PREFIX/bin"/ld.lld; do
               [ -e "$binf" ] && ln -sf "$binf" "$PREBUILT/bin/$(basename "$binf")"
             done
+            # Also satisfy scripts calling `brew --prefix llvm` / `brew --prefix lld` (/usr/local/opt/llvm, /usr/local/opt/lld)
+            mkdir -p /usr/local/opt
+            ln -sfn "$PREBUILT/llvm" /usr/local/opt/llvm
+            ln -sfn "$PREBUILT/llvm" /usr/local/opt/lld
 
             echo "==> Downloading prebuilt blacktop/ipsw..."
             curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz" | tar -xz -C "$PREBUILT/bin" ipsw
