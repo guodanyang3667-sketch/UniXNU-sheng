@@ -16,7 +16,7 @@ on:
         description: UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)
         type: choice
         options: ["all", "8gb", "12gb", "16gb"]
-        default: "all"
+        default: "12gb"
       root_storage:
         description: Build the userdata root image
         type: boolean
@@ -29,6 +29,11 @@ on:
         description: Kernel cache to export
         type: string
         default: ""
+      runner:
+        description: GitHub Actions macOS runner label
+        type: choice
+        options: ["macos-26-intel", "macos-26", "macos-15", "macos-15-intel"]
+        default: "macos-26-intel"
 
 permissions:
   contents: read
@@ -47,7 +52,7 @@ jobs:
 
   images:
     if: ${{ !inputs.export_build_inputs }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 360
     env:
       UNIXNU_IPSW_JOBS: 16
@@ -139,8 +144,8 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
+          key: sheng-macos27-nativemetal-v3-90g-${{ inputs.page_size }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-nativemetal-v3-90g-${{ inputs.page_size }}-${{ runner.arch }}-
           path: |
             UniXNU/out/feeds
             NativeMetal/target
@@ -151,11 +156,109 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
-          BISON_PREFIX=$(brew --prefix bison)
-          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          if [ "$(uname -m)" = "arm64" ]; then
+            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
+            LLVM_PREFIX=$(brew --prefix llvm)
+            LLD_PREFIX=$(brew --prefix lld)
+            BISON_PREFIX=$(brew --prefix bison)
+          else
+            export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            export HOMEBREW_NO_INSTALL_CLEANUP=1
+            PREBUILT="$(pwd)/prebuilt-tools"
+            mkdir -p "$PREBUILT/bin" "$PREBUILT/llvm" "$PREBUILT/glslang" "$PREBUILT/src"
+            echo "$PREBUILT/bin" >> "$GITHUB_PATH"
+            export PATH="$PREBUILT/bin:$HOME/.cargo/bin:$PATH"
+            CURL_RETRY="curl -fsSL --retry 6 --retry-all-errors --retry-delay 4"
+
+            echo "==> Downloading prebuilt LLVM 19.1.7 + LLD (macOS X64)..."
+            $CURL_RETRY "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz" -o "$PREBUILT/llvm.tar.xz"
+            tar -xJf "$PREBUILT/llvm.tar.xz" -C "$PREBUILT/llvm" --strip-components=1
+            rm -f "$PREBUILT/llvm.tar.xz"
+            LLVM_PREFIX="$PREBUILT/llvm"
+            LLD_PREFIX="$PREBUILT/llvm"
+            for binf in "$LLVM_PREFIX/bin"/llvm-* "$LLVM_PREFIX/bin"/lld* "$LLVM_PREFIX/bin"/ld.lld; do
+              [ -e "$binf" ] && ln -sf "$binf" "$PREBUILT/bin/$(basename "$binf")"
+            done
+            mkdir -p /usr/local/opt
+            ln -sfn "$PREBUILT/llvm" /usr/local/opt/llvm
+            ln -sfn "$PREBUILT/llvm" /usr/local/opt/lld
+            BREW_LLVM=$(brew --prefix llvm 2>/dev/null || echo /usr/local/opt/llvm)
+            BREW_LLD=$(brew --prefix lld 2>/dev/null || echo /usr/local/opt/lld)
+            mkdir -p "$(dirname "$BREW_LLVM")" "$(dirname "$BREW_LLD")"
+            ln -sfn "$PREBUILT/llvm" "$BREW_LLVM"
+            ln -sfn "$PREBUILT/llvm" "$BREW_LLD"
+
+            echo "==> Downloading prebuilt blacktop/ipsw..."
+            $CURL_RETRY "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz" | tar -xz -C "$PREBUILT/bin" ipsw
+            chmod +x "$PREBUILT/bin/ipsw"
+
+            echo "==> Downloading prebuilt Khronos glslang (universal macOS)..."
+            $CURL_RETRY "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-macos-universal-release.tar.gz" | tar -xz -C "$PREBUILT/glslang"
+            cp -a "$PREBUILT/glslang/bin/"* "$PREBUILT/bin/"
+
+            echo "==> Ensuring ninja..."
+            if ! command -v ninja >/dev/null 2>&1; then
+              $CURL_RETRY "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip" -o "$PREBUILT/ninja.zip"
+              unzip -q -o "$PREBUILT/ninja.zip" -d "$PREBUILT/bin"
+              chmod +x "$PREBUILT/bin/ninja"
+            fi
+
+            echo "==> Building dtc (NO_PYTHON=1 NO_YAML=1)..."
+            if ! command -v dtc >/dev/null 2>&1; then
+              $CURL_RETRY "https://github.com/dgibson/dtc/archive/refs/tags/v1.7.2.tar.gz" | tar -xz -C "$PREBUILT/src"
+              make -C "$PREBUILT/src/dtc-1.7.2" -j"$(sysctl -n hw.ncpu)" NO_PYTHON=1 NO_YAML=1 WARNINGS="" dtc fdtget fdtput fdtdump
+              cp "$PREBUILT/src/dtc-1.7.2/dtc" "$PREBUILT/src/dtc-1.7.2/fdtget" "$PREBUILT/src/dtc-1.7.2/fdtput" "$PREBUILT/src/dtc-1.7.2/fdtdump" "$PREBUILT/bin/"
+            fi
+
+            echo "==> Building unifdef..."
+            if ! command -v unifdef >/dev/null 2>&1; then
+              $CURL_RETRY "https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz" | tar -xz -C "$PREBUILT/src"
+              make -C "$PREBUILT/src/unifdef-2.12" unifdef
+              cp "$PREBUILT/src/unifdef-2.12/unifdef" "$PREBUILT/bin/"
+            fi
+
+            echo "==> Ensuring rustup..."
+            if ! command -v rustup >/dev/null 2>&1; then
+              $CURL_RETRY --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            fi
+
+            echo "==> Building mtools directly..."
+            if ! command -v mcopy >/dev/null 2>&1; then
+              $CURL_RETRY "https://ftp.gnu.org/gnu/mtools/mtools-4.0.45.tar.gz" | tar -xz -C "$PREBUILT/src"
+              (cd "$PREBUILT/src/mtools-4.0.45" && ./configure --prefix="$PREBUILT" --without-x --disable-floppyd >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
+            fi
+
+            echo "==> Building bison 3.8.2 directly if needed..."
+            if [ -x "/usr/local/opt/bison/bin/bison" ]; then
+              BISON_PREFIX="/usr/local/opt/bison"
+            else
+              $CURL_RETRY "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz" | tar -xJ -C "$PREBUILT/src"
+              (cd "$PREBUILT/src/bison-3.8.2" && ./configure --prefix="$PREBUILT" --disable-nls >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
+              BISON_PREFIX="$PREBUILT"
+            fi
+
+            echo "==> Ensuring zstd..."
+            if ! command -v zstd >/dev/null 2>&1; then
+              $CURL_RETRY "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz" | tar -xz -C "$PREBUILT/src"
+              make -C "$PREBUILT/src/zstd-1.5.7/programs" -j"$(sysctl -n hw.ncpu)" zstd >/dev/null
+              cp "$PREBUILT/src/zstd-1.5.7/programs/zstd" "$PREBUILT/bin/"
+            fi
+
+            echo "==> Ensuring cmake..."
+            if ! command -v cmake >/dev/null 2>&1; then
+              $CURL_RETRY "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-macos-universal.tar.gz" | tar -xz -C "$PREBUILT/src"
+              ln -sf "$PREBUILT/src/cmake-3.31.6-macos-universal/CMake.app/Contents/bin/"* "$PREBUILT/bin/"
+            fi
+
+            echo "==> Tool self-check:"
+            for cmd in cmake ninja zstd pkg-config ipsw dtc fdtget fdtput unifdef glslangValidator rustup mformat mcopy llvm-objcopy llvm-nm lld-link; do
+              command -v "$cmd" >/dev/null || { echo "MISSING: $cmd" >&2; exit 1; }
+              echo "  $cmd -> $(command -v "$cmd")"
+            done
+            test -x "$BREW_LLVM/bin/llvm-objcopy" && test -x "$BREW_LLVM/bin/llvm-nm"
+            echo "  brew --prefix llvm -> $BREW_LLVM (verified)"
+          fi
+
           {
             echo "$HOME/.cargo/bin"
             echo "$BISON_PREFIX/bin"
@@ -184,6 +287,57 @@ jobs:
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
 
+      - name: Pre-fetch Bluetooth and Wi-Fi firmware with retries
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, sys, time
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          from sheng_wifi_bdf import derive
+
+          def fetch_retry(url, dest, expected_sha=None):
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              if dest.is_file() and (not expected_sha or hashlib.sha256(dest.read_bytes()).hexdigest() == expected_sha):
+                  print(f'cached   {dest}')
+                  return dest.read_bytes()
+              for attempt in range(1, 9):
+                  try:
+                      subprocess.run(['curl', '-fsSL', '--retry', '3', '--retry-all-errors', '--max-time', '60', url, '-o', str(dest) + '.tmp'], check=True)
+                      data = Path(str(dest) + '.tmp').read_bytes()
+                      if expected_sha and hashlib.sha256(data).hexdigest() != expected_sha:
+                          raise RuntimeError(f'sha256 mismatch for {dest.name}')
+                      os.replace(str(dest) + '.tmp', dest)
+                      print(f'fetched  {dest} ({len(data)} bytes)')
+                      return data
+                  except Exception as e:
+                      print(f'attempt {attempt}/8 failed for {url}: {e}', flush=True)
+                      if attempt == 8:
+                          raise
+                      time.sleep(attempt * 3)
+
+          # 1. Bluetooth QCA firmware
+          bt = json.loads(Path('firmware/bluetooth/manifest.json').read_text())
+          bt_base = bt['repository'].replace('github.com', 'raw.githubusercontent.com') + '/' + bt['commit'] + '/qca/'
+          for name, meta in bt['files'].items():
+              fetch_retry(bt_base + name, Path('.cache/firmware/qca') / name, meta['sha256'])
+
+          # 2. Wi-Fi WCN7850 firmware + derived BDFs
+          wifi = json.loads(Path('firmware/wcn7850/manifest.json').read_text())
+          wifi_base = wifi['repository'].rstrip('/') + '/-/raw/' + wifi['revision'] + '/' + wifi['directory'].strip('/') + '/'
+          wdir = Path('.cache/firmware/wcn7850')
+          for name in ('amss.bin', 'm3.bin'):
+              fetch_retry(wifi_base + name, wdir / name, wifi['files'][name]['sha256'])
+          if not all((wdir / n).is_file() and hashlib.sha256((wdir / n).read_bytes()).hexdigest() == wifi['files'][n]['sha256'] for n in ('board-2.bin', 'board.bin')):
+              upstream_bdf = fetch_retry(wifi_base + 'board-2.bin', wdir / 'board-2.upstream.bin')
+              derived = derive(upstream_bdf)
+              for n, data in derived.items():
+                  assert hashlib.sha256(data).hexdigest() == wifi['files'][n]['sha256'], f'derived {n} sha mismatch'
+                  (wdir / n).write_bytes(data)
+                  print(f'derived  {wdir / n} ({len(data)} bytes)')
+              (wdir / 'board-2.upstream.bin').unlink(missing_ok=True)
+          PY
+
       - name: Identify kernel SDK cache
         id: kernel-sdk
         env:
@@ -197,7 +351,7 @@ jobs:
               + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
               + os.environ['PAGE_SIZE'].encode()
           )
-          key = f"sheng-macos27-kernel-v2-{os.environ['PAGE_SIZE']}-" + hashlib.sha256(version).hexdigest()[:16]
+          key = f"sheng-macos27-kernel-v3-{os.environ['PAGE_SIZE']}-{os.uname().machine}-" + hashlib.sha256(version).hexdigest()[:16]
           with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write('key=' + key + '\n')
           PYTHON
@@ -215,6 +369,7 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
 
       - name: Prepare installation
+        id: prepare-install
         working-directory: UniXNU
         env:
           DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
@@ -275,7 +430,7 @@ jobs:
           name: sheng-macos-27-${{ inputs.page_size }}
           path: artifacts/
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -286,13 +441,13 @@ jobs:
             UniXNU/out/sheng/*/*/tree/build/native-metal/*.log
             UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
             UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.command.json
-          retention-days: 1
+          retention-days: 7
 
       - name: Save build inputs
-        if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.prepare-install.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-nativemetal-v3-90g-${{ inputs.page_size }}-${{ runner.arch }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             NativeMetal/target
@@ -302,7 +457,7 @@ jobs:
             device/.cache/firmware
 
       - name: Save kernel compile records
-        if: always() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
