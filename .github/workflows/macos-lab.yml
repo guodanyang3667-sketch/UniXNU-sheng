@@ -210,21 +210,39 @@ jobs:
               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
             fi
 
-            echo "==> Checking preinstalled tools & lightweight brew installs..."
-            for cmd in cmake ninja zstd pkg-config ipsw dtc unifdef glslangValidator rustup; do
+            echo "==> Building mtools directly (ZERO brew, ~10s)..."
+            if ! command -v mcopy >/dev/null 2>&1; then
+              curl -fsSL "https://ftp.gnu.org/gnu/mtools/mtools-4.0.45.tar.gz" | tar -xz -C "$PREBUILT/src"
+              (cd "$PREBUILT/src/mtools-4.0.45" && ./configure --prefix="$PREBUILT" --without-x --disable-floppyd >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
+            fi
+
+            echo "==> Building bison 3.8.2 directly if needed (ZERO brew, ~25s)..."
+            if [ -x "/usr/local/opt/bison/bin/bison" ]; then
+              BISON_PREFIX="/usr/local/opt/bison"
+            else
+              curl -fsSL "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz" | tar -xJ -C "$PREBUILT/src"
+              (cd "$PREBUILT/src/bison-3.8.2" && ./configure --prefix="$PREBUILT" --disable-nls >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
+              BISON_PREFIX="$PREBUILT"
+            fi
+
+            echo "==> Ensuring zstd (ZERO brew)..."
+            if ! command -v zstd >/dev/null 2>&1; then
+              curl -fsSL "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz" | tar -xz -C "$PREBUILT/src"
+              make -C "$PREBUILT/src/zstd-1.5.7/programs" -j"$(sysctl -n hw.ncpu)" zstd >/dev/null
+              cp "$PREBUILT/src/zstd-1.5.7/programs/zstd" "$PREBUILT/bin/"
+            fi
+
+            echo "==> Ensuring cmake (ZERO brew)..."
+            if ! command -v cmake >/dev/null 2>&1; then
+              curl -fsSL "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-macos-universal.tar.gz" | tar -xz -C "$PREBUILT/src"
+              ln -sf "$PREBUILT/src/cmake-3.31.6-macos-universal/CMake.app/Contents/bin/"* "$PREBUILT/bin/"
+            fi
+
+            echo "==> Tool verification (ZERO brew install invoked!):"
+            for cmd in cmake ninja zstd pkg-config ipsw dtc unifdef glslangValidator rustup mcopy; do
               echo "  $cmd -> $(command -v "$cmd" || echo MISSING)"
             done
-            MISSING=""
-            command -v mcopy >/dev/null 2>&1 || MISSING="$MISSING mtools"
-            command -v zstd >/dev/null 2>&1 || MISSING="$MISSING zstd"
-            command -v pkg-config >/dev/null 2>&1 || MISSING="$MISSING pkgconf"
-            [ -d "/usr/local/opt/bison/bin" ] || MISSING="$MISSING bison"
-            [ -d "/usr/local/opt/openssl@3" ] || MISSING="$MISSING openssl@3"
-            if [ -n "$MISSING" ]; then
-              echo "Installing lightweight brew pkgs:$MISSING"
-              brew install $MISSING
-            fi
-            BISON_PREFIX=$(brew --prefix bison)
+            echo "  bison -> $BISON_PREFIX/bin/bison ($($BISON_PREFIX/bin/bison --version | head -n1))"
             ls -la "$LLVM_PREFIX/bin/clang" "$LLD_PREFIX/bin/lld-link"
           fi
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
