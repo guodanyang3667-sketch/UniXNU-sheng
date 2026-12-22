@@ -170,10 +170,10 @@ jobs:
             export PATH="$PREBUILT/bin:$HOME/.cargo/bin:$PATH"
             CURL_RETRY="curl -fsSL --retry 6 --retry-all-errors --retry-delay 4"
 
-            echo "==> Downloading prebuilt LLVM 19.1.7 + LLD (macOS X64)..."
-            $CURL_RETRY "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz" -o "$PREBUILT/llvm.tar.xz"
-            tar -xJf "$PREBUILT/llvm.tar.xz" -C "$PREBUILT/llvm" --strip-components=1
-            rm -f "$PREBUILT/llvm.tar.xz"
+            echo "==> Installing prebuilt LLVM 22.1.8 + LLD + Clang (osx-64 via micromamba/conda-forge)..."
+            $CURL_RETRY "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$PREBUILT" bin/micromamba
+            "$PREBUILT/bin/micromamba" create -y -p "$PREBUILT/llvm" -c conda-forge --override-channels               clang=22.1.8 lld=22.1.8 llvm-tools=22.1.8
+            rm -f "$PREBUILT/bin/micromamba"
             LLVM_PREFIX="$PREBUILT/llvm"
             LLD_PREFIX="$PREBUILT/llvm"
             for binf in "$LLVM_PREFIX/bin"/llvm-* "$LLVM_PREFIX/bin"/lld* "$LLVM_PREFIX/bin"/ld.lld; do
@@ -257,6 +257,16 @@ jobs:
             done
             test -x "$BREW_LLVM/bin/llvm-objcopy" && test -x "$BREW_LLVM/bin/llvm-nm"
             echo "  brew --prefix llvm -> $BREW_LLVM (verified)"
+            echo "==> Self-testing LLVM 22.1.8 MachO llvm-objcopy --globalize-symbol + CLANGPDB..."
+            "$LLVM_PREFIX/bin/clang" --version | head -n1
+            "$LLD_PREFIX/bin/lld-link" --version | head -n1
+            "$LLVM_PREFIX/bin/llvm-objcopy" --version | head -n1
+            echo 'static void __attribute__((constructor)) _test_ctor(void) {}' > "$PREBUILT/test_macho.c"
+            xcrun clang -target arm64e-apple-ios27.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -c "$PREBUILT/test_macho.c" -o "$PREBUILT/test_macho.o"
+            "$BREW_LLVM/bin/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=__test_ctor "$PREBUILT/test_macho.o" "$PREBUILT/test_macho.late.o"
+            "$LLVM_PREFIX/bin/clang" --target=aarch64-unknown-windows -ffreestanding -c -x c /dev/null -o "$PREBUILT/test_pe.o"
+            rm -f "$PREBUILT/test_macho.c" "$PREBUILT/test_macho.o" "$PREBUILT/test_macho.late.o" "$PREBUILT/test_pe.o"
+            echo "  MachO llvm-objcopy --globalize-symbol & CLANGPDB self-test PASSED!"
           fi
 
           {
@@ -457,7 +467,7 @@ jobs:
             device/.cache/firmware
 
       - name: Save kernel compile records
-        if: ${{ !cancelled() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.prepare-install.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
