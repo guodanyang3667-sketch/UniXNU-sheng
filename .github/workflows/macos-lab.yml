@@ -156,10 +156,77 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
-          BISON_PREFIX=$(brew --prefix bison)
+          if [ "$(uname -m)" = "arm64" ]; then
+            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
+            LLVM_PREFIX=$(brew --prefix llvm)
+            LLD_PREFIX=$(brew --prefix lld)
+            BISON_PREFIX=$(brew --prefix bison)
+          else
+            export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            export HOMEBREW_NO_INSTALL_CLEANUP=1
+            PREBUILT="$(pwd)/prebuilt-tools"
+            mkdir -p "$PREBUILT/bin" "$PREBUILT/llvm" "$PREBUILT/glslang" "$PREBUILT/src"
+            echo "$PREBUILT/bin" >> "$GITHUB_PATH"
+            export PATH="$PREBUILT/bin:$HOME/.cargo/bin:$PATH"
+
+            echo "==> Downloading prebuilt LLVM 19.1.7 + LLD (macOS X64)..."
+            curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz" -o "$PREBUILT/llvm.tar.xz"
+            tar -xJf "$PREBUILT/llvm.tar.xz" -C "$PREBUILT/llvm" --strip-components=1
+            rm -f "$PREBUILT/llvm.tar.xz"
+            LLVM_PREFIX="$PREBUILT/llvm"
+            LLD_PREFIX="$PREBUILT/llvm"
+
+            echo "==> Downloading prebuilt blacktop/ipsw..."
+            curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz" | tar -xz -C "$PREBUILT/bin" ipsw
+            chmod +x "$PREBUILT/bin/ipsw"
+
+            echo "==> Downloading prebuilt Khronos glslang (universal macOS)..."
+            curl -fsSL "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-macos-universal-release.tar.gz" | tar -xz -C "$PREBUILT/glslang"
+            cp -a "$PREBUILT/glslang/bin/"* "$PREBUILT/bin/"
+
+            echo "==> Ensuring ninja..."
+            if ! command -v ninja >/dev/null 2>&1; then
+              curl -fsSL "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip" -o "$PREBUILT/ninja.zip"
+              unzip -q -o "$PREBUILT/ninja.zip" -d "$PREBUILT/bin"
+              chmod +x "$PREBUILT/bin/ninja"
+            fi
+
+            echo "==> Building dtc (NO_PYTHON=1 NO_YAML=1, ~5s)..."
+            if ! command -v dtc >/dev/null 2>&1; then
+              curl -fsSL "https://github.com/dgibson/dtc/archive/refs/tags/v1.7.2.tar.gz" | tar -xz -C "$PREBUILT/src"
+              make -C "$PREBUILT/src/dtc-1.7.2" -j"$(sysctl -n hw.ncpu)" NO_PYTHON=1 NO_YAML=1 dtc fdtget fdtput fdtdump
+              cp "$PREBUILT/src/dtc-1.7.2/dtc" "$PREBUILT/src/dtc-1.7.2/fdtget" "$PREBUILT/src/dtc-1.7.2/fdtput" "$PREBUILT/src/dtc-1.7.2/fdtdump" "$PREBUILT/bin/"
+            fi
+
+            echo "==> Building unifdef (~2s)..."
+            if ! command -v unifdef >/dev/null 2>&1; then
+              curl -fsSL "https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz" | tar -xz -C "$PREBUILT/src"
+              make -C "$PREBUILT/src/unifdef-2.12" unifdef
+              cp "$PREBUILT/src/unifdef-2.12/unifdef" "$PREBUILT/bin/"
+            fi
+
+            echo "==> Ensuring rustup..."
+            if ! command -v rustup >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            fi
+
+            echo "==> Checking preinstalled tools & lightweight brew installs..."
+            for cmd in cmake ninja zstd pkg-config ipsw dtc unifdef glslangValidator rustup; do
+              echo "  $cmd -> $(command -v "$cmd" || echo MISSING)"
+            done
+            MISSING=""
+            command -v mcopy >/dev/null 2>&1 || MISSING="$MISSING mtools"
+            command -v zstd >/dev/null 2>&1 || MISSING="$MISSING zstd"
+            command -v pkg-config >/dev/null 2>&1 || MISSING="$MISSING pkgconf"
+            [ -d "/usr/local/opt/bison/bin" ] || MISSING="$MISSING bison"
+            [ -d "/usr/local/opt/openssl@3" ] || MISSING="$MISSING openssl@3"
+            if [ -n "$MISSING" ]; then
+              echo "Installing lightweight brew pkgs:$MISSING"
+              brew install $MISSING
+            fi
+            BISON_PREFIX=$(brew --prefix bison)
+            ls -la "$LLVM_PREFIX/bin/clang" "$LLD_PREFIX/bin/lld-link"
+          fi
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
           {
             echo "$HOME/.cargo/bin"
