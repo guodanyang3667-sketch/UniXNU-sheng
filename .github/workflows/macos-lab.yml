@@ -170,10 +170,13 @@ jobs:
             export PATH="$PREBUILT/bin:$HOME/.cargo/bin:$PATH"
             CURL_RETRY="curl -fsSL --retry 6 --retry-all-errors --retry-delay 4"
 
-            echo "==> Installing prebuilt LLVM 22.1.8 + LLD + Clang (osx-64 via micromamba/conda-forge)..."
+            echo "==> Installing prebuilt LLVM 22.1.8 + LLD + Clang + dtc 1.7.2 + bison 3.8.2 (osx-64 via conda-forge)..."
             $CURL_RETRY "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$PREBUILT" bin/micromamba
-            "$PREBUILT/bin/micromamba" create -y -p "$PREBUILT/llvm" -c conda-forge --override-channels               clang=22.1.8 lld=22.1.8 llvm-tools=22.1.8
+            "$PREBUILT/bin/micromamba" create -y -p "$PREBUILT/llvm" -c conda-forge --override-channels               clang=22.1.8 lld=22.1.8 llvm-tools=22.1.8 dtc=1.7.2 bison=3.8.2
             rm -f "$PREBUILT/bin/micromamba"
+            for binf in dtc fdtget fdtput fdtdump bison; do
+              [ -e "$PREBUILT/llvm/bin/$binf" ] && ln -sf "$PREBUILT/llvm/bin/$binf" "$PREBUILT/bin/$binf"
+            done
             LLVM_PREFIX="$PREBUILT/llvm"
             LLD_PREFIX="$PREBUILT/llvm"
             for binf in "$LLVM_PREFIX/bin"/llvm-* "$LLVM_PREFIX/bin"/lld* "$LLVM_PREFIX/bin"/ld.lld; do
@@ -236,14 +239,7 @@ jobs:
               (cd "$PREBUILT/src/mtools-4.0.45" && ./configure --prefix="$PREBUILT" --without-x --disable-floppyd >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
             fi
 
-            echo "==> Building bison 3.8.2 directly if needed..."
-            if [ -x "/usr/local/opt/bison/bin/bison" ]; then
-              BISON_PREFIX="/usr/local/opt/bison"
-            else
-              $CURL_RETRY "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz" | tar -xJ -C "$PREBUILT/src"
-              (cd "$PREBUILT/src/bison-3.8.2" && ./configure --prefix="$PREBUILT" --disable-nls >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null && make install >/dev/null)
-              BISON_PREFIX="$PREBUILT"
-            fi
+            BISON_PREFIX="$PREBUILT"
 
             echo "==> Ensuring zstd..."
             if ! command -v zstd >/dev/null 2>&1; then
