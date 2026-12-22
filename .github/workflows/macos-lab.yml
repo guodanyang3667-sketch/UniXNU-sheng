@@ -194,7 +194,7 @@ jobs:
             echo "==> Building dtc (NO_PYTHON=1 NO_YAML=1, ~5s)..."
             if ! command -v dtc >/dev/null 2>&1; then
               curl -fsSL "https://github.com/dgibson/dtc/archive/refs/tags/v1.7.2.tar.gz" | tar -xz -C "$PREBUILT/src"
-              make -C "$PREBUILT/src/dtc-1.7.2" -j"$(sysctl -n hw.ncpu)" NO_PYTHON=1 NO_YAML=1 dtc fdtget fdtput fdtdump
+              make -C "$PREBUILT/src/dtc-1.7.2" -j"$(sysctl -n hw.ncpu)" NO_PYTHON=1 NO_YAML=1 WARNINGS="" dtc fdtget fdtput fdtdump
               cp "$PREBUILT/src/dtc-1.7.2/dtc" "$PREBUILT/src/dtc-1.7.2/fdtget" "$PREBUILT/src/dtc-1.7.2/fdtput" "$PREBUILT/src/dtc-1.7.2/fdtdump" "$PREBUILT/bin/"
             fi
 
