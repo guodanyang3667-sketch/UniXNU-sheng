@@ -203,11 +203,19 @@ jobs:
               chmod +x "$PREBUILT/bin/ninja"
             fi
 
-            echo "==> Building dtc (NO_PYTHON=1 NO_YAML=1)..."
+            echo "==> Building dtc + libfdt with fixed dylib path (NO_PYTHON=1 NO_YAML=1)..."
             if ! command -v dtc >/dev/null 2>&1; then
               $CURL_RETRY "https://github.com/dgibson/dtc/archive/refs/tags/v1.7.2.tar.gz" | tar -xz -C "$PREBUILT/src"
-              make -C "$PREBUILT/src/dtc-1.7.2" -j"$(sysctl -n hw.ncpu)" NO_PYTHON=1 NO_YAML=1 WARNINGS="" dtc fdtget fdtput fdtdump
-              cp "$PREBUILT/src/dtc-1.7.2/dtc" "$PREBUILT/src/dtc-1.7.2/fdtget" "$PREBUILT/src/dtc-1.7.2/fdtput" "$PREBUILT/src/dtc-1.7.2/fdtdump" "$PREBUILT/bin/"
+              make -C "$PREBUILT/src/dtc-1.7.2" -j"$(sysctl -n hw.ncpu)" NO_PYTHON=1 NO_YAML=1 WARNINGS="" PREFIX="$PREBUILT" LIBDIR="$PREBUILT/lib" install-bin install-lib
+              for libf in "$PREBUILT/lib"/libfdt*.dylib*; do
+                [ -f "$libf" ] && [ ! -L "$libf" ] && install_name_tool -id "$PREBUILT/lib/$(basename "$libf")" "$libf" 2>/dev/null || true
+              done
+              for binf in dtc fdtget fdtput fdtdump; do
+                if [ -x "$PREBUILT/bin/$binf" ]; then
+                  install_name_tool -change libfdt.dylib.1 "$PREBUILT/lib/libfdt.dylib.1" "$PREBUILT/bin/$binf" 2>/dev/null || true
+                  install_name_tool -add_rpath "$PREBUILT/lib" "$PREBUILT/bin/$binf" 2>/dev/null || true
+                fi
+              done
             fi
 
             echo "==> Building unifdef..."
@@ -266,7 +274,17 @@ jobs:
             "$BREW_LLVM/bin/llvm-objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=__test_ctor "$PREBUILT/test_macho.o" "$PREBUILT/test_macho.late.o"
             "$LLVM_PREFIX/bin/clang" --target=aarch64-unknown-windows -ffreestanding -c -x c /dev/null -o "$PREBUILT/test_pe.o"
             rm -f "$PREBUILT/test_macho.c" "$PREBUILT/test_macho.o" "$PREBUILT/test_macho.late.o" "$PREBUILT/test_pe.o"
-            echo "  MachO llvm-objcopy --globalize-symbol & CLANGPDB self-test PASSED!"
+            echo '/dts-v1/; / { test = "ok"; };' | dtc -I dts -O dtb -o "$PREBUILT/test.dtb"
+            fdtget "$PREBUILT/test.dtb" / test
+            fdtput -t s "$PREBUILT/test.dtb" / test2 ok2
+            mformat --version | head -n1
+            mcopy --version | head -n1
+            printf '.globl _start\n_start:\n nop\n' > "$PREBUILT/test_shim.S"
+            clang --target=aarch64-none-elf -c "$PREBUILT/test_shim.S" -o "$PREBUILT/test_shim.o"
+            llvm-objcopy -O binary "$PREBUILT/test_shim.o" "$PREBUILT/test_shim.bin"
+            llvm-nm -n "$PREBUILT/test_shim.o" >/dev/null
+            rm -f "$PREBUILT/test.dtb" "$PREBUILT/test_shim.S" "$PREBUILT/test_shim.o" "$PREBUILT/test_shim.bin"
+            echo "  Full self-test (MachO objcopy + CLANGPDB + dtc/fdtget/fdtput + mtools + BootShim) PASSED!"
           fi
 
           {
